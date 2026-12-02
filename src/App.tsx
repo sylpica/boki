@@ -6,7 +6,7 @@ import { pickQuestions, applyNoCalc, shuffle, mulberry32 } from './lib/shuffle';
 import { buildExam, gradeExam, SECTION_MAX, PASS_LINE, TARGET_LINE, EXAM_MINUTES, type ExamPaper } from './lib/exam';
 import { loadUserData, saveUserData, wasRecoveredFromCorrupt, corruptBackup, clearCorruptBackup, exportUserDataJson, parseImportedJson } from './lib/storage';
 import { reviewQueue, topicStats } from './lib/analytics';
-import { buildCards, isDue } from './lib/flashcards';
+import { buildCards, cardLevelOf, isDue, type CardEval } from './lib/flashcards';
 import CardsView from './CardsView';
 import { LessonFigure } from './Figures';
 import { ILLUSTRATIONS } from './data/illustrations';
@@ -26,6 +26,43 @@ type View =
   | { name: 'search' };
 
 const DIFF_LABEL: Record<Difficulty, string> = { basic: '基礎', standard: '標準', advanced: '応用' };
+const CARD_LEVEL_LABEL: Record<CardEval, string> = { known: '覚えた', unsure: '不安', unknown: '分からない' };
+
+/* ブラウザの戻る／進む（Alt+← 等）対応：画面（view）単位で履歴を積み、popstate で画面を復元する。
+   問題ごとの移動・入力のたびには積まない。演習は下書きが一致すれば再開として、模試は下書きから復元する */
+type ViewSnap = { name: View['name']; id?: string; ids?: string[]; mode?: 'practice' | 'review' };
+function snapshotView(v: View): ViewSnap {
+  switch (v.name) {
+    case 'lesson': return { name: 'lesson', id: v.id };
+    case 'practice': return { name: 'practice', ids: v.ids, mode: v.mode };
+    case 'exam': return { name: 'exam' };
+    default: return { name: v.name };
+  }
+}
+function restoreView(snap: unknown, data: UserData): View {
+  if (!snap || typeof snap !== 'object') return { name: 'home' };
+  const s = snap as ViewSnap;
+  switch (s.name) {
+    case 'lesson':
+      return typeof s.id === 'string' && LESSON_MAP.has(s.id) ? { name: 'lesson', id: s.id } : { name: 'lessons' };
+    case 'practice': {
+      const ids = Array.isArray(s.ids) ? s.ids.filter((x): x is string => typeof x === 'string' && QUESTION_MAP.has(x)) : [];
+      if (ids.length === 0) return { name: 'practice-setup' };
+      const d = data.practiceDraft;
+      const resume = !!d && d.ids.join(',') === ids.join(',');
+      return { name: 'practice', ids, mode: s.mode === 'review' ? 'review' : 'practice', ...(resume ? { resume: true } : {}) };
+    }
+    case 'exam': {
+      const p = data.draft?.kind === 'exam' ? (data.draft.payload as { paper: ExamPaper; startedAt: number }) : null;
+      return p ? { name: 'exam', paper: p.paper, startedAt: p.startedAt } : { name: 'exam-setup' };
+    }
+    case 'home': case 'lessons': case 'glossary': case 'practice-setup': case 'cards':
+    case 'exam-setup': case 'analytics': case 'settings': case 'search':
+      return { name: s.name };
+    default:
+      return { name: 'home' };
+  }
+}
 const SECTION_LABEL: Record<Section, string> = { q1: '第1問形式', q2: '第2問形式', q3: '第3問形式' };
 const fmtYen = (n: number) => '￥' + n.toLocaleString('ja-JP');
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -61,6 +98,40 @@ export default function App() {
   const allCards = useMemo(() => buildCards(GLOSSARY), []);
   const dueCardCount = useMemo(() => allCards.filter((c) => isDue(data.cardStats[c.id], Date.now())).length, [allCards, data.cardStats]);
   const [recovered] = useState(() => wasRecoveredFromCorrupt());
+
+  // 戻る／進むで画面を復元する（R10）。復元時は履歴を積み直さない
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const restoringRef = useRef(false);
+  const navInitRef = useRef(false);
+  const lastNavRef = useRef('');
+  useEffect(() => {
+    if (restoringRef.current) { restoringRef.current = false; return; }
+    const snap = snapshotView(view);
+    const key = JSON.stringify(snap);
+    try {
+      if (!navInitRef.current) {
+        navInitRef.current = true;
+        lastNavRef.current = key;
+        window.history.replaceState({ bokiView: snap }, '');
+      } else if (key === lastNavRef.current) {
+        window.history.replaceState({ bokiView: snap }, '');
+      } else {
+        lastNavRef.current = key;
+        window.history.pushState({ bokiView: snap }, '');
+      }
+    } catch { /* 履歴APIが使えない環境では従来どおり動作する */ }
+  }, [view]);
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const snap = (e.state as { bokiView?: unknown } | null)?.bokiView;
+      restoringRef.current = true;
+      lastNavRef.current = JSON.stringify(snapshotView(restoreView(snap, dataRef.current)));
+      setView(restoreView(snap, dataRef.current));
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   return (
     <div className="app" data-theme={effectiveDark ? 'dark' : 'light'} style={{ fontSize: `${data.settings.fontScale}rem` }}>
@@ -158,7 +229,7 @@ export default function App() {
 
         {view.name === 'lessons' && <LessonsView data={data} go={setView} />}
         {view.name === 'lesson' && <LessonView id={view.id} data={data} update={update} go={setView} />}
-        {view.name === 'glossary' && <GlossaryView go={setView} />}
+        {view.name === 'glossary' && <GlossaryView data={data} update={update} go={setView} />}
         {view.name === 'practice-setup' && <PracticeSetup data={data} update={update} go={setView} startReview={startReview} />}
         {view.name === 'cards' && <CardsView data={data} update={update} goLesson={(id) => setView({ name: 'lesson', id })} goHome={() => setView({ name: 'home' })} />}
         {view.name === 'practice' && (
@@ -393,15 +464,42 @@ export function JournalTable({ journal }: { journal: { side: 'debit' | 'credit';
   );
 }
 
-function GlossaryView({ go }: { go: (v: View) => void }) {
+type GlossaryLevelFilter = 'all' | 'bookmarked' | CardEval | 'unevaluated';
+function GlossaryView({ data, update, go }: { data: UserData; update: (fn: (d: UserData) => UserData) => void; go: (v: View) => void }) {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<'all' | 'account' | 'term'>('all');
   const [cat, setCat] = useState('all');
+  const [levelFilter, setLevelFilter] = useState<GlossaryLevelFilter>('all');
   const cats = [...new Set(GLOSSARY.filter((g) => g.kind === 'account').map((g) => g.category ?? ''))];
+  // 辞典の各項目は単語帳カードと1対1に対応する。自己評価レベルとブックマークは単語帳と共有する（R8）
+  const cardIdByKey = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const c of buildCards(GLOSSARY)) {
+      const k = `${c.kind}:${c.term}`;
+      if (!m.has(k)) m.set(k, c.id);
+    }
+    return m;
+  }, []);
+  const cardIdOf = (g: (typeof GLOSSARY)[number]) => cardIdByKey.get(`${g.kind}:${g.term}`);
+  const levelOf = (g: (typeof GLOSSARY)[number]) => {
+    const cid = cardIdOf(g);
+    return cid ? cardLevelOf(data.cardStats[cid]) : null;
+  };
+  const isBookmarked = (g: (typeof GLOSSARY)[number]) => {
+    const cid = cardIdOf(g);
+    return !!cid && data.cardBookmarks.includes(cid);
+  };
+  const toggleBookmark = (g: (typeof GLOSSARY)[number]) => {
+    const cid = cardIdOf(g);
+    if (!cid) return;
+    update((d) => ({ ...d, cardBookmarks: d.cardBookmarks.includes(cid) ? d.cardBookmarks.filter((x) => x !== cid) : [...d.cardBookmarks, cid] }));
+  };
   const filtered = GLOSSARY.filter((g) =>
     (kind === 'all' || g.kind === kind) &&
     (cat === 'all' || g.category === cat) &&
-    (query === '' || g.term.includes(query) || g.short.includes(query))
+    (query === '' || g.term.includes(query) || g.short.includes(query)) &&
+    (levelFilter === 'all' ||
+      (levelFilter === 'bookmarked' ? isBookmarked(g) : levelFilter === 'unevaluated' ? levelOf(g) === null : levelOf(g) === levelFilter))
   );
   return (
     <div>
@@ -415,19 +513,41 @@ function GlossaryView({ go }: { go: (v: View) => void }) {
           <option value="all">分類すべて</option>
           {cats.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
+        <select aria-label="単語帳の状態" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value as GlossaryLevelFilter)}>
+          <option value="all">単語帳の状態すべて</option>
+          <option value="bookmarked">ブックマーク</option>
+          <option value="known">覚えた</option>
+          <option value="unsure">不安</option>
+          <option value="unknown">分からない</option>
+          <option value="unevaluated">未評価</option>
+        </select>
       </div>
-      <p className="muted">{filtered.length} 件</p>
-      {filtered.map((g) => (
-        <details key={g.term} className="gloss-item">
-          <summary>{g.term}{g.kind === 'account' ? `（${g.category}）` : ''}</summary>
-          <p>{g.short}</p>
-          <p className="muted">{g.detail}</p>
-          {g.normalSide && <p className="muted">通常残高：{g.normalSide === 'debit' ? '借方' : '貸方'}｜財務諸表：{g.statement}</p>}
-          {g.exampleJournal && <JournalTable journal={g.exampleJournal} />}
-          {g.confusable && g.confusable.length > 0 && <p className="muted">間違いやすい科目：{g.confusable.join('、')}</p>}
-          {g.lessonId && <button onClick={() => go({ name: 'lesson', id: g.lessonId! })}>関連教材を開く</button>}
-        </details>
-      ))}
+      <p className="muted">{filtered.length} 件（☆は単語帳のブックマークと共通です）</p>
+      {filtered.map((g) => {
+        const lv = levelOf(g);
+        const bm = isBookmarked(g);
+        return (
+          <details key={g.term + g.kind} className="gloss-item">
+            <summary>
+              {g.term}{g.kind === 'account' ? `（${g.category}）` : ''}
+              {' '}<span className="tag">{lv ? CARD_LEVEL_LABEL[lv] : '未評価'}</span>
+              <button
+                type="button"
+                className="linklike"
+                aria-label={`${g.term}を${bm ? 'ブックマークから外す' : 'ブックマークする'}`}
+                aria-pressed={bm}
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleBookmark(g); }}
+              >{bm ? '★' : '☆'}</button>
+            </summary>
+            <p>{g.short}</p>
+            <p className="muted">{g.detail}</p>
+            {g.normalSide && <p className="muted">通常残高：{g.normalSide === 'debit' ? '借方' : '貸方'}｜財務諸表：{g.statement}</p>}
+            {g.exampleJournal && <JournalTable journal={g.exampleJournal} />}
+            {g.confusable && g.confusable.length > 0 && <p className="muted">間違いやすい科目：{g.confusable.join('、')}</p>}
+            {g.lessonId && <button onClick={() => go({ name: 'lesson', id: g.lessonId! })}>関連教材を開く</button>}
+          </details>
+        );
+      })}
     </div>
   );
 }
@@ -647,6 +767,7 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
   });
   const [hintLevel, setHintLevel] = useState(0);
   const [usedHint, setUsedHint] = useState(false);
+  const [showResult, setShowResult] = useState(false);
   const [memo, setMemo] = useState('');
   const startedRef = useRef(Date.now());
   const draftAnswersRef = useRef<Record<string, Record<string, string>>>(draft ? { ...draft.gradedAnswers } : {});
@@ -676,6 +797,20 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
   if (!q) return <div><p>問題がありません。条件を変えてもう一度お試しください。</p><button onClick={() => go({ name: 'home' })}>ホームへ</button></div>;
   const fields = fieldsForQuestion(q);
   const doneCount = Object.keys(gradedMap).length;
+
+  if (showResult) {
+    return (
+      <PracticeResult
+        questions={questions}
+        gradedMap={gradedMap}
+        answersByQid={{ ...pendingRef.current, ...draftAnswersRef.current }}
+        mode={mode}
+        data={data}
+        update={update}
+        go={go}
+      />
+    );
+  }
 
   // 問題の移動。復元直後のマウントで入力を消す旧欠陥（BOKI-02）を避けるため、
   // リセットは移動操作の中でのみ行い、未採点の入力は問題ごとに退避・復元する。
@@ -719,6 +854,13 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
     }
   };
 
+  // 終了する：この回の結果画面へ（下書きは消す。解答記録は残る）。中断はホームへ戻り、下書きから再開できる
+  const finish = () => {
+    if (!gradedMap[q.id]) pendingRef.current[q.id] = answers;
+    update((d) => ({ ...d, practiceDraft: null }));
+    setShowResult(true);
+  };
+
   const submit = () => {
     if (gradedIdsRef.current.has(q.id)) return; // 高速な二重クリックで同一問題を二重記録しない
     gradedIdsRef.current.add(q.id);
@@ -740,7 +882,8 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
         <span>{mode === 'review' ? '復習' : '演習'} {idx + 1} / {questions.length}（採点済み {doneCount}）</span>
         <span>
           <button onClick={reshuffle}>並び替え</button>{' '}
-          <button onClick={() => go({ name: 'home' })}>終了する</button>
+          <button onClick={() => go({ name: 'home' })}>中断する</button>{' '}
+          <button onClick={finish}>終了する</button>
         </span>
       </div>
       <section className="panel">
@@ -783,7 +926,7 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
         {idx + 1 < questions.length ? (
           <button className="primary next-btn" disabled={!graded} onClick={() => goTo(idx + 1)}>次の問題へ</button>
         ) : graded ? (
-          <button className="primary next-btn" onClick={() => go({ name: 'analytics' })}>結果・成績を見る</button>
+          <button className="primary next-btn" onClick={finish}>結果を見る</button>
         ) : null}
       </section>
       <details className="panel">
@@ -791,6 +934,93 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
         <Calculator />
         <textarea aria-label="計算用メモ" value={memo} onChange={(e) => setMemo(e.target.value)} rows={3} placeholder="計算用メモ" />
       </details>
+    </div>
+  );
+}
+
+type PracticeResultFilter = 'all' | 'correct' | 'wrong' | 'unanswered' | 'bookmarked';
+
+/** 演習・復習セッションの結果画面（R4/R6）。その回の全問題を正解／不正解／未回答／ブックマークで絞り込んで見直せる */
+function PracticeResult({ questions, gradedMap, answersByQid, mode, data, update, go }: {
+  questions: Question[];
+  gradedMap: Record<string, ReturnType<typeof grade>>;
+  answersByQid: Record<string, Record<string, string>>;
+  mode: 'practice' | 'review';
+  data: UserData;
+  update: (fn: (d: UserData) => UserData) => void;
+  go: (v: View) => void;
+}) {
+  const [filter, setFilter] = useState<PracticeResultFilter>('all');
+  const statusOf = (qq: Question): 'correct' | 'wrong' | 'unanswered' => {
+    const g = gradedMap[qq.id];
+    return !g ? 'unanswered' : g.allCorrect ? 'correct' : 'wrong';
+  };
+  const counts = {
+    all: questions.length,
+    correct: questions.filter((qq) => statusOf(qq) === 'correct').length,
+    wrong: questions.filter((qq) => statusOf(qq) === 'wrong').length,
+    unanswered: questions.filter((qq) => statusOf(qq) === 'unanswered').length,
+    bookmarked: questions.filter((qq) => data.bookmarks.includes(qq.id)).length,
+  };
+  const shown = questions.filter((qq) =>
+    filter === 'all' ? true : filter === 'bookmarked' ? data.bookmarks.includes(qq.id) : statusOf(qq) === filter
+  );
+  const chip = (key: PracticeResultFilter, label: string) => (
+    <button key={key} className={filter === key ? 'tab active' : 'tab'} aria-pressed={filter === key} onClick={() => setFilter(key)}>
+      {label}（{counts[key]}）
+    </button>
+  );
+  return (
+    <div>
+      <h1>{mode === 'review' ? '復習' : '演習'}の結果</h1>
+      <section className="panel">
+        <p>{questions.length} 問中 正解 {counts.correct} 問・不正解 {counts.wrong} 問・未回答 {counts.unanswered} 問（正答率 {questions.length ? Math.round((counts.correct / questions.length) * 100) : 0}%）</p>
+        <div className="tabs" role="group" aria-label="結果の絞り込み">
+          {chip('all', 'すべて')}
+          {chip('correct', '正解')}
+          {chip('wrong', '不正解')}
+          {chip('unanswered', '未回答')}
+          {chip('bookmarked', 'ブックマーク')}
+        </div>
+      </section>
+      {shown.length === 0 && <p className="muted">この条件に該当する問題はありません。</p>}
+      {shown.map((qq) => {
+        const g = gradedMap[qq.id];
+        const st = statusOf(qq);
+        const fields = fieldsForQuestion(qq);
+        return (
+          <details key={qq.id} className="panel">
+            <summary>
+              <span className={`tag ${st === 'correct' ? 'ok' : st === 'wrong' ? 'ng' : ''}`}>
+                {st === 'correct' ? '正解' : st === 'wrong' ? `不正解（${g!.correctCount}/${g!.totalFields}欄正解）` : '未回答'}
+              </span>
+              {SECTION_LABEL[qq.section]}｜{qq.syllabus}｜難易度：{DIFF_LABEL[qq.difficulty]}
+              {data.bookmarks.includes(qq.id) ? ' ★' : ''}
+            </summary>
+            <p className="prompt prewrap">{qq.prompt}</p>
+            <FieldsInput q={qq} fields={fields} answers={answersByQid[qq.id] ?? {}} setAnswers={() => undefined} graded={g?.fieldResults ?? null} disabled />
+            <h3>正答</h3>
+            {qq.journal ? <JournalTable journal={qq.journal} /> : (
+              <ul>{fields.map((f) => <li key={f.key}>{f.label}：{f.kind === 'amount' ? fmtYen(Number(f.answer)) : f.answer}</li>)}</ul>
+            )}
+            {qq.calcProcess && <p><strong>計算過程：</strong>{qq.calcProcess}</p>}
+            <p className="prewrap">{qq.explanation}</p>
+            <div className="actions">
+              <button onClick={() => update((d) => ({ ...d, bookmarks: d.bookmarks.includes(qq.id) ? d.bookmarks.filter((x) => x !== qq.id) : [...d.bookmarks, qq.id] }))}>
+                {data.bookmarks.includes(qq.id) ? 'ブックマーク済み' : 'ブックマーク'}
+              </button>
+              {qq.lessonId && LESSON_MAP.get(qq.lessonId) && (
+                <button onClick={() => go({ name: 'lesson', id: qq.lessonId! })}>関連教材：{LESSON_MAP.get(qq.lessonId)!.title}</button>
+              )}
+            </div>
+          </details>
+        );
+      })}
+      <div className="actions">
+        <button className="primary" onClick={() => go({ name: 'practice-setup' })}>演習設定に戻る</button>
+        <button onClick={() => go({ name: 'analytics' })}>成績を見る</button>
+        <button onClick={() => go({ name: 'home' })}>ホームへ</button>
+      </div>
     </div>
   );
 }

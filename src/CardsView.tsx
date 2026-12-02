@@ -28,6 +28,8 @@ export default function CardsView({ data, update, goLesson, goHome }: {
   const [session, setSession] = useState<{ ids: string[]; idx: number; startSide: StartSide; shuffle: boolean } | null>(null);
   const [faceFlipped, setFaceFlipped] = useState(false);
   const [evals, setEvals] = useState<Record<CardEval, number>>({ known: 0, unsure: 0, unknown: 0 });
+  const [sessionEvals, setSessionEvals] = useState<Record<string, CardEval>>({});
+  const [resultFilter, setResultFilter] = useState<'all' | CardEval | 'unevaluated' | 'bookmarked'>('all');
   const [finished, setFinished] = useState(false);
   const [notice, setNotice] = useState('');
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -55,6 +57,8 @@ export default function CardsView({ data, update, goLesson, goHome }: {
     if (ids.length === 0) return false;
     setNotice('');
     setEvals({ known: 0, unsure: 0, unknown: 0 });
+    setSessionEvals({});
+    setResultFilter('all');
     setFaceFlipped(false);
     setFinished(false);
     setSession({ ids, idx: 0, startSide, shuffle: shuffleOn });
@@ -65,6 +69,8 @@ export default function CardsView({ data, update, goLesson, goHome }: {
   const resume = () => {
     if (!resumeSession) return;
     setEvals({ known: 0, unsure: 0, unknown: 0 });
+    setSessionEvals({});
+    setResultFilter('all');
     setFaceFlipped(false);
     setFinished(false);
     setSession({ ids: resumeSession.ids, idx: resumeSession.idx, startSide: resumeSession.startSide, shuffle: resumeSession.shuffle });
@@ -133,7 +139,14 @@ export default function CardsView({ data, update, goLesson, goHome }: {
   const evaluate = (ev: CardEval) => {
     update((d) => ({ ...d, cardStats: recordCardEval(d.cardStats, card.id, ev, Date.now()) }));
     setEvals((e) => ({ ...e, [ev]: e[ev] + 1 }));
+    setSessionEvals((m) => ({ ...m, [card.id]: ev }));
     moveTo(session.idx + 1);
+  };
+
+  // 終了する：残りのカードは未評価のまま、この回の結果画面へ（途中状態は破棄する）
+  const finishNow = () => {
+    setFinished(true);
+    update((d) => ({ ...d, cardSession: null }));
   };
 
   // スワイプ（FP・AI総合マスターと同方式）：左＝次へ／右＝前へ。
@@ -177,12 +190,58 @@ export default function CardsView({ data, update, goLesson, goHome }: {
 
   if (finished) {
     const totalEval = evals.known + evals.unsure + evals.unknown;
+    const resultCards = session.ids.map((id) => cardMap.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+    const evOf = (id: string) => sessionEvals[id] ?? null;
+    const counts = {
+      all: resultCards.length,
+      known: resultCards.filter((c) => evOf(c.id) === 'known').length,
+      unsure: resultCards.filter((c) => evOf(c.id) === 'unsure').length,
+      unknown: resultCards.filter((c) => evOf(c.id) === 'unknown').length,
+      unevaluated: resultCards.filter((c) => evOf(c.id) === null).length,
+      bookmarked: resultCards.filter((c) => data.cardBookmarks.includes(c.id)).length,
+    };
+    const shownCards = resultCards.filter((c) =>
+      resultFilter === 'all' ? true
+        : resultFilter === 'bookmarked' ? data.cardBookmarks.includes(c.id)
+        : resultFilter === 'unevaluated' ? evOf(c.id) === null
+        : evOf(c.id) === resultFilter
+    );
+    const chip = (key: typeof resultFilter, label: string) => (
+      <button key={key} className={resultFilter === key ? 'tab active' : 'tab'} aria-pressed={resultFilter === key} onClick={() => setResultFilter(key)}>
+        {label}（{counts[key]}）
+      </button>
+    );
+    const EV_LABEL: Record<CardEval, string> = { known: '覚えた', unsure: '不安', unknown: '分からない' };
     return (
       <div>
         <h1>単語帳の結果</h1>
         <section className="panel">
           <p>{session.ids.length} 枚を終えました。このセッションで評価した {totalEval} 枚の内訳：覚えた {evals.known} 枚、不安 {evals.unsure} 枚、分からない {evals.unknown} 枚。</p>
           <p className="muted">「分からない」は今日中に再出題の対象に、「不安」は2日後、「覚えた」は7日後に復習予定として記録しました。カードの評価だけで模試の点数や合格を予測しません。</p>
+          <div className="tabs" role="group" aria-label="結果の絞り込み">
+            {chip('all', 'すべて')}
+            {chip('known', '覚えた')}
+            {chip('unsure', '不安')}
+            {chip('unknown', '分からない')}
+            {chip('unevaluated', '未評価')}
+            {chip('bookmarked', 'ブックマーク')}
+          </div>
+          {shownCards.length === 0 && <p className="muted">この条件に該当するカードはありません。</p>}
+          {shownCards.map((c) => {
+            const ev = evOf(c.id);
+            return (
+              <div key={c.id} className="gloss-item">
+                <p>
+                  <span className={`tag ${ev === 'known' ? 'ok' : ev === 'unknown' ? 'ng' : ''}`}>{ev ? EV_LABEL[ev] : '未評価'}</span>
+                  <strong>{c.term}</strong>
+                  {data.cardBookmarks.includes(c.id) ? ' ★' : ''}
+                  <span className="muted">｜{c.kind === 'account' ? `勘定科目（${c.category ?? ''}）` : '専門用語'}</span>
+                </p>
+                <p>{c.back}</p>
+                <p className="muted">{c.detail}</p>
+              </div>
+            );
+          })}
           <button className="primary" onClick={() => { if (!start(session.startSide)) { setSession(null); setFinished(false); setNotice('条件に合うカードがなくなりました。条件を変えてください。'); } }}>同じ条件でもう一度</button>{' '}
           <button onClick={() => { setSession(null); }}>条件を変える</button>{' '}
           <button onClick={goHome}>ホームへ</button>
@@ -195,7 +254,10 @@ export default function CardsView({ data, update, goLesson, goHome }: {
     <div>
       <div className="session-head">
         <span>単語帳 {session.idx + 1} / {session.ids.length}（{session.startSide === 'front' ? '表面' : '裏面'}から開始）</span>
-        <button onClick={() => { setSession(null); }}>終了する</button>
+        <span>
+          <button onClick={() => { setSession(null); }}>中断する</button>{' '}
+          <button onClick={finishNow}>終了する</button>
+        </span>
       </div>
       <section className="panel">
         <div

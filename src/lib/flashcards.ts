@@ -68,6 +68,23 @@ export function recordCardEval(stats: Record<string, CardStat>, cardId: string, 
   return { ...stats, [cardId]: next };
 }
 
+/**
+ * 直近の自己評価レベルを CardStat から復元する。
+ * recordCardEval は dueAt = lastSeenAt + 評価ごとの間隔 で記録するため、
+ * その差分が最も近い間隔の評価が直近の評価になる。未学習（seen=0）は null。
+ */
+export function cardLevelOf(stat: CardStat | undefined): CardEval | null {
+  if (!stat || stat.seen === 0) return null;
+  const diff = stat.dueAt - stat.lastSeenAt;
+  let best: CardEval = 'unknown';
+  let bestDelta = Infinity;
+  for (const ev of ['known', 'unsure', 'unknown'] as CardEval[]) {
+    const d = Math.abs(diff - CARD_INTERVAL_MS[ev]);
+    if (d < bestDelta) { bestDelta = d; best = ev; }
+  }
+  return best;
+}
+
 /** 復習対象：未学習、または復習期限が来ているカード */
 export function isDue(stat: CardStat | undefined, now: number): boolean {
   if (!stat || stat.seen === 0) return true;

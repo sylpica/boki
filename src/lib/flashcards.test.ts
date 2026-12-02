@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GLOSSARY } from '../data';
-import { buildCards, buildDeck, isDue, recordCardEval, reshuffleRemaining, swipeNav, CARD_INTERVAL_MS } from './flashcards';
+import { buildCards, buildDeck, cardLevelOf, isDue, recordCardEval, reshuffleRemaining, swipeNav, CARD_INTERVAL_MS } from './flashcards';
 
 const cards = buildCards(GLOSSARY);
 
@@ -105,5 +105,23 @@ describe('スワイプ判定（swipeNav）', () => {
     expect(swipeNav(-60, 50)).toBeNull();
     expect(swipeNav(-80, 50)).toBe('next');
     expect(swipeNav(90, -100)).toBeNull();
+  });
+});
+
+describe('cardLevelOf（辞典での直近評価レベルの復元）', () => {
+  it('未学習は null', () => {
+    expect(cardLevelOf(undefined)).toBeNull();
+    expect(cardLevelOf({ seen: 0, known: 0, unsure: 0, unknown: 0, lastSeenAt: 0, dueAt: 0 })).toBeNull();
+  });
+  it('recordCardEval で記録した直近の評価が復元できる', () => {
+    const now = 1_700_000_000_000;
+    for (const ev of ['known', 'unsure', 'unknown'] as const) {
+      const stats = recordCardEval({}, 'card:term:現金', ev, now);
+      expect(cardLevelOf(stats['card:term:現金'])).toBe(ev);
+    }
+    // 2回目の評価で上書きされる（直近が優先）
+    let stats = recordCardEval({}, 'card:term:現金', 'known', now);
+    stats = recordCardEval(stats, 'card:term:現金', 'unknown', now + 1000);
+    expect(cardLevelOf(stats['card:term:現金'])).toBe('unknown');
   });
 });
