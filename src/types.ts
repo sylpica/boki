@@ -179,6 +179,8 @@ export interface UserData {
   lessonStages: Record<string, string>;
   /** 通常演習・復習の途中状態 */
   practiceDraft?: PracticeDraft | null;
+  /** 復習の途中状態（N4：演習の下書きとは分離し、モード切替で互いに消えない） */
+  reviewDraft?: PracticeDraft | null;
   /** 単語帳カードのブックマーク（問題ブックマークとは名前空間を分離し、IDは 'card:' で始まる） */
   cardBookmarks: string[];
   /** 単語帳カードの学習状態 */

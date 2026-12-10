@@ -16,6 +16,7 @@ export function defaultUserData(): UserData {
     draft: null,
     lessonStages: {},
     practiceDraft: null,
+    reviewDraft: null,
     cardBookmarks: [],
     cardStats: {},
     cardSession: null,
@@ -158,6 +159,17 @@ function sanitizeCardSession(v: unknown): CardSession | null {
   };
 }
 
+/** 演習と復習の下書きをモード別に振り分ける（N4）。旧形式では practiceDraft に両モードが同居していたため、mode が review の下書きは reviewDraft へ移す */
+function splitDrafts(r: Record<string, unknown>): { practiceDraft: PracticeDraft | null; reviewDraft: PracticeDraft | null } {
+  let practiceDraft = sanitizePracticeDraft(r.practiceDraft);
+  let reviewDraft = sanitizePracticeDraft(r.reviewDraft);
+  if (practiceDraft && practiceDraft.mode === 'review') {
+    if (!reviewDraft) reviewDraft = practiceDraft;
+    practiceDraft = null;
+  }
+  return { practiceDraft, reviewDraft };
+}
+
 /** 旧形式からの移行・欠損フィールド補完を行い、壊れた要素は捨てて正常な部分だけを残す */
 export function migrate(raw: unknown): UserData {
   const base = defaultUserData();
@@ -186,7 +198,7 @@ export function migrate(raw: unknown): UserData {
     },
     draft: sanitizeDraft(r.draft),
     lessonStages,
-    practiceDraft: sanitizePracticeDraft(r.practiceDraft),
+    ...splitDrafts(r as Record<string, unknown>),
     cardBookmarks: strArr(r.cardBookmarks).filter((x) => x.startsWith('card:')),
     cardStats: sanitizeCardStats(r.cardStats),
     cardSession: sanitizeCardSession(r.cardSession),

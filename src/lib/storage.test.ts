@@ -51,6 +51,26 @@ describe('migrate の下書き検証（BOKI-03）', () => {
   });
 });
 
+describe('演習・復習の下書き分離（N4）', () => {
+  const draftOf = (mode: 'practice' | 'review') => ({ ids: ['A001'], mode, idx: 0, gradedAnswers: {}, currentAnswers: {}, usedHints: {}, savedAt: 1 });
+  it('旧形式で practiceDraft に入った復習の下書きは reviewDraft へ移る', () => {
+    const m = migrate({ ...defaultUserData(), practiceDraft: draftOf('review'), reviewDraft: null });
+    expect(m.practiceDraft).toBeNull();
+    expect(m.reviewDraft?.mode).toBe('review');
+    expect(m.reviewDraft?.ids).toEqual(['A001']);
+  });
+  it('演習の下書きは practiceDraft に残り、復習の下書きと共存できる', () => {
+    const m = migrate({ ...defaultUserData(), practiceDraft: draftOf('practice'), reviewDraft: draftOf('review') });
+    expect(m.practiceDraft?.mode).toBe('practice');
+    expect(m.reviewDraft?.mode).toBe('review');
+  });
+  it('既定値では両スロットとも空', () => {
+    const d = defaultUserData();
+    expect(d.practiceDraft).toBeNull();
+    expect(d.reviewDraft).toBeNull();
+  });
+});
+
 describe('破損データの退避（BOKI-05）', () => {
   it('JSONとして読めない保存データは別キーに退避してから初期化する', () => {
     store.setItem('boki-userdata-v1', '{broken json,,,');

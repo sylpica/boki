@@ -48,7 +48,7 @@ function restoreView(snap: unknown, data: UserData): View {
     case 'practice': {
       const ids = Array.isArray(s.ids) ? s.ids.filter((x): x is string => typeof x === 'string' && QUESTION_MAP.has(x)) : [];
       if (ids.length === 0) return { name: 'practice-setup' };
-      const d = data.practiceDraft;
+      const d = s.mode === 'review' ? data.reviewDraft : data.practiceDraft;
       const resume = !!d && d.ids.join(',') === ids.join(',');
       return { name: 'practice', ids, mode: s.mode === 'review' ? 'review' : 'practice', ...(resume ? { resume: true } : {}) };
     }
@@ -192,8 +192,16 @@ export default function App() {
             {data.practiceDraft && data.practiceDraft.ids.length > 0 && (
               <section className="panel warn-panel">
                 <p>演習の途中データがあります（{data.practiceDraft.ids.length}問中 {Object.keys(data.practiceDraft.gradedAnswers).length} 問採点済み）。</p>
-                <button className="primary" onClick={() => setView({ name: 'practice', ids: data.practiceDraft!.ids, mode: data.practiceDraft!.mode, resume: true })}>演習を再開する</button>{' '}
+                <button className="primary" onClick={() => setView({ name: 'practice', ids: data.practiceDraft!.ids, mode: 'practice', resume: true })}>演習を再開する</button>{' '}
                 <button onClick={() => update((d) => ({ ...d, practiceDraft: null }))}>破棄する</button>
+              </section>
+            )}
+
+            {data.reviewDraft && data.reviewDraft.ids.length > 0 && (
+              <section className="panel warn-panel">
+                <p>復習の途中データがあります（{data.reviewDraft.ids.length}問中 {Object.keys(data.reviewDraft.gradedAnswers).length} 問採点済み）。</p>
+                <button className="primary" onClick={() => setView({ name: 'practice', ids: data.reviewDraft!.ids, mode: 'review', resume: true })}>復習を再開する</button>{' '}
+                <button onClick={() => update((d) => ({ ...d, reviewDraft: null }))}>破棄する</button>
               </section>
             )}
 
@@ -567,15 +575,24 @@ function PracticeSetup({ data, update, go, startReview }: { data: UserData; upda
   for (const a of data.attempts) practiced.set(a.questionId, [...(practiced.get(a.questionId) ?? []), a]);
   const weakTopics = new Set(topicStats(data.attempts, QUESTION_MAP).filter((t) => t.attempts >= 3 && t.mastery < 70).map((t) => t.topic));
 
-  const pool = applyNoCalc(ALL_QUESTIONS.filter((q) =>
+  // 回答状態フィルタは複数選択の和集合（N8）：間違えた問題／未出題／ブックマークの
+  // いずれかに当てはまる問題を対象とする（従来の「のみ」のAND結合では未出題と間違えた問題が常に空集合になっていた）
+  const stateSelected = onlyWrong || onlyUnseen || onlyBookmarked;
+  const stateHit = (q: Question) => !stateSelected ||
+    (onlyWrong && (practiced.get(q.id) ?? []).some((a) => !a.correct)) ||
+    (onlyUnseen && !practiced.has(q.id)) ||
+    (onlyBookmarked && data.bookmarks.includes(q.id));
+
+  const basePool = applyNoCalc(ALL_QUESTIONS.filter((q) =>
     (topic === 'all' || q.topic === topic) &&
     (section === 'all' || q.section === section) &&
-    (difficulty === 'all' || q.difficulty === difficulty) &&
     (!onlyWeak || weakTopics.has(q.topic)) &&
-    (!onlyWrong || (practiced.get(q.id) ?? []).some((a) => !a.correct)) &&
-    (!onlyUnseen || !practiced.has(q.id)) &&
-    (!onlyBookmarked || data.bookmarks.includes(q.id))
+    stateHit(q)
   ), noCalc);
+  // 難易度ごとの件数（N3）：難易度以外の条件を適用したプールで数える
+  const diffCounts: Record<Difficulty, number> = { basic: 0, standard: 0, advanced: 0 };
+  for (const q of basePool) diffCounts[q.difficulty]++;
+  const pool = difficulty === 'all' ? basePool : basePool.filter((q) => q.difficulty === difficulty);
 
   return (
     <div>
@@ -597,18 +614,21 @@ function PracticeSetup({ data, update, go, startReview }: { data: UserData; upda
             <option value="q3">第3問形式（決算）</option>
           </select>
           <select aria-label="難易度" value={difficulty} onChange={(e) => setDifficulty(e.target.value as typeof difficulty)}>
-            <option value="all">難易度すべて</option>
-            <option value="basic">基礎</option><option value="standard">標準</option><option value="advanced">応用</option>
+            <option value="all">難易度すべて（{basePool.length}問）</option>
+            <option value="basic">基礎（{diffCounts.basic}問）</option><option value="standard">標準（{diffCounts.standard}問）</option><option value="advanced">応用（{diffCounts.advanced}問）</option>
           </select>
           <select aria-label="問題数" value={count} onChange={(e) => setCount(Number(e.target.value))}>
             {[5, 10, 15, 20].map((n) => <option key={n} value={n}>{n}問</option>)}
           </select>
         </div>
         <div className="filters">
+          <span className="muted">回答状態（複数選択可・いずれかに当てはまる問題）</span>
+          <label><input type="checkbox" checked={onlyWrong} onChange={(e) => setOnlyWrong(e.target.checked)} /> 間違えた問題</label>
+          <label><input type="checkbox" checked={onlyUnseen} onChange={(e) => setOnlyUnseen(e.target.checked)} /> 未出題</label>
+          <label><input type="checkbox" checked={onlyBookmarked} onChange={(e) => setOnlyBookmarked(e.target.checked)} /> ブックマーク</label>
+        </div>
+        <div className="filters">
           <label><input type="checkbox" checked={onlyWeak} onChange={(e) => setOnlyWeak(e.target.checked)} /> 苦手分野のみ</label>
-          <label><input type="checkbox" checked={onlyWrong} onChange={(e) => setOnlyWrong(e.target.checked)} /> 間違えた問題のみ</label>
-          <label><input type="checkbox" checked={onlyUnseen} onChange={(e) => setOnlyUnseen(e.target.checked)} /> 未出題のみ</label>
-          <label><input type="checkbox" checked={onlyBookmarked} onChange={(e) => setOnlyBookmarked(e.target.checked)} /> ブックマークのみ</label>
           <label><input type="checkbox" checked={data.settings.shufflePractice} onChange={(e) => update((d) => ({ ...d, settings: { ...d.settings, shufflePractice: e.target.checked } }))} /> 問題順をシャッフルする</label>
         </div>
         <p aria-live="polite">{pool.length === 0 ? '条件に該当する問題がありません。条件を緩めてください。' : `対象 ${pool.length} 問から ${Math.min(count, pool.length)} 問を${data.settings.shufflePractice ? 'シャッフルして' : '順番どおりに'}出題します`}</p>
@@ -751,7 +771,7 @@ function Calculator() {
 }
 
 function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[]; mode: 'practice' | 'review'; resume?: boolean; data: UserData; update: (fn: (d: UserData) => UserData) => void; go: (v: View) => void }) {
-  const draft = resume ? data.practiceDraft : null;
+  const draft = resume ? (mode === 'review' ? data.reviewDraft : data.practiceDraft) : null;
   const [order, setOrder] = useState<string[]>(() => (draft ? draft.ids : ids));
   const questions = order.map((id) => QUESTION_MAP.get(id)).filter((q): q is Question => !!q);
   const [idx, setIdx] = useState(() => Math.min(draft?.idx ?? 0, Math.max(0, questions.length - 1)));
@@ -788,9 +808,11 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
       usedHints[qid] = draftHintsRef.current[qid] ?? false;
     }
     const allDone = questions.length > 0 && Object.keys(gradedMap).length >= questions.length;
+    // 下書きはモード別のスロットに保存する（N4：演習と復習が互いの途中データを消さない）
+    const nd = allDone ? null : { ids: order, mode, idx, gradedAnswers, currentAnswers: answers, usedHints, savedAt: Date.now() };
     update((d) => ({
       ...d,
-      practiceDraft: allDone ? null : { ids: order, mode, idx, gradedAnswers, currentAnswers: answers, usedHints, savedAt: Date.now() },
+      ...(mode === 'review' ? { reviewDraft: nd } : { practiceDraft: nd }),
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idx, gradedMap, answers, order]);
@@ -854,10 +876,10 @@ function PracticeSession({ ids, mode, resume, data, update, go }: { ids: string[
     }
   };
 
-  // 終了する：この回の結果画面へ（下書きは消す。解答記録は残る）。中断はホームへ戻り、下書きから再開できる
+  // 終了する：この回の結果画面へ（自分のモードの下書きだけ消す。解答記録は残る）。中断はホームへ戻り、下書きから再開できる
   const finish = () => {
     if (!gradedMap[q.id]) pendingRef.current[q.id] = answers;
-    update((d) => ({ ...d, practiceDraft: null }));
+    update((d) => ({ ...d, ...(mode === 'review' ? { reviewDraft: null } : { practiceDraft: null }) }));
     setShowResult(true);
   };
 
